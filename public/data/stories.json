@@ -2,7 +2,7 @@
   {
     "title": "Zackuse Creek",
     "description": "Follow the kokanee restoration story along the Louis Thompson corridor. The selected official pin is on Zackuse Creek; corridor/project boundaries are not joined.",
-    "tag": "Inventory story",
+    "tag": "Crossing record",
     "siteId": "920253",
     "coordinates": [
       -122.069624,
@@ -13,7 +13,7 @@
   {
     "title": "Issaquah Creek \u00b7 State Park",
     "description": "Restoration and kokanee/Chinook context at the lake mouth. Illustrative pin pending live join; no barrier classification is asserted.",
-    "tag": "Place story",
+    "tag": "Place note",
     "siteId": null,
     "coordinates": [
       -122.059,
@@ -46,7 +46,7 @@
   {
     "title": "Juanita Creek",
     "description": "Explore the official inventory around Juanita Creek.",
-    "tag": "Inventory story",
+    "tag": "Crossing record",
     "siteId": "932400",
     "coordinates": [
       -122.207276,
@@ -57,7 +57,7 @@
   {
     "title": "Not only highways",
     "description": "A driveway culvert is part of the same stream network. Driveway is recorded in the road name; the feature type remains culvert.",
-    "tag": "Inventory story",
+    "tag": "Crossing record",
     "siteId": "999614",
     "coordinates": [
       -122.122017,
@@ -68,7 +68,7 @@
   {
     "title": "A way through",
     "description": "A passable crossing is a useful contrast; it does not guarantee that upstream or downstream crossings are passable.",
-    "tag": "Inventory story",
+    "tag": "Crossing record",
     "siteId": "920253",
     "coordinates": [
       -122.069624,
@@ -79,7 +79,7 @@
   {
     "title": "A partial barrier",
     "description": "Some passage is recorded here, but passage is not the same as unobstructed access.",
-    "tag": "Inventory story",
+    "tag": "Crossing record",
     "siteId": "609143",
     "coordinates": [
       -122.031373,
@@ -90,7 +90,7 @@
   {
     "title": "Fish use \u00b7 total barrier",
     "description": "Fish use is yes while passage is recorded as total blockage.",
-    "tag": "Inventory story",
+    "tag": "Crossing record",
     "siteId": "999960",
     "coordinates": [
       -121.954818,
@@ -123,7 +123,7 @@
   {
     "title": "Highway / city responsibility",
     "description": "This highway crossing has a WSDOT project label. Compare its owner type with a City-owned crossing in the inventory; ownership type is not a named contact.",
-    "tag": "Inventory story",
+    "tag": "Crossing record",
     "siteId": "999960",
     "coordinates": [
       -121.954818,

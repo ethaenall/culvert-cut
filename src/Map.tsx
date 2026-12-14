@@ -5,9 +5,97 @@ maplibregl.setWorkerUrl(workerUrl);
 import type { GeoJSONSource } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { Site, Collection } from "./domain";
+
+/* Rating colours match the story. The fill amount is the colour-free cue:
+   blocked = full dot, partly blocked = half dot, open = ring, not rated =
+   small grey dot. */
+const PAPER = "#efe4c8";
+const INK = "#10302c";
+export const RATING: Record<string, string> = {
+  total: "#d4432a",
+  partial: "#e59a35",
+  passable: "#4f9a88",
+  unknown: "#7f8c95",
+};
+const empty: Collection = { type: "FeatureCollection", features: [] };
+
+/** Draws a rating glyph centred in a box of `size` units. */
+function drawGlyph(c: CanvasRenderingContext2D, status: string, size: number) {
+  const mid = size / 2,
+    r = size * 0.36,
+    line = size * 0.065;
+  const colour = RATING[status] || RATING.unknown;
+  c.lineWidth = line;
+  c.strokeStyle = "rgba(16,48,44,0.6)";
+  if (status === "unknown") {
+    c.beginPath();
+    c.arc(mid, mid, r * 0.55, 0, Math.PI * 2);
+    c.fillStyle = colour;
+    c.fill();
+    c.stroke();
+    return;
+  }
+  c.beginPath();
+  c.arc(mid, mid, r, 0, Math.PI * 2);
+  c.fillStyle = status === "total" ? colour : PAPER;
+  c.fill();
+  if (status === "partial") {
+    c.beginPath();
+    c.arc(mid, mid, r, 0, Math.PI);
+    c.closePath();
+    c.fillStyle = colour;
+    c.fill();
+  }
+  if (status === "passable") {
+    c.beginPath();
+    c.arc(mid, mid, r - size * 0.09, 0, Math.PI * 2);
+    c.lineWidth = size * 0.15;
+    c.strokeStyle = colour;
+    c.stroke();
+    c.lineWidth = line;
+    c.strokeStyle = "rgba(16,48,44,0.6)";
+  }
+  c.beginPath();
+  c.arc(mid, mid, r, 0, Math.PI * 2);
+  c.stroke();
+}
+
+/** The same glyph as inline SVG, for the legend, list and drawer. */
+export function Glyph({ status, size = 16 }: { status: string; size?: number }) {
+  const colour = RATING[status] || RATING.unknown;
+  const edge = { stroke: "rgba(16,48,44,0.6)", strokeWidth: 1.1 };
+  return (
+    <svg
+      className="glyph"
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+    >
+      {status === "unknown" || !RATING[status] ? (
+        <circle cx="8" cy="8" r="3.2" fill={colour} {...edge} />
+      ) : status === "total" ? (
+        <circle cx="8" cy="8" r="5.8" fill={colour} {...edge} />
+      ) : status === "partial" ? (
+        <>
+          <circle cx="8" cy="8" r="5.8" fill={PAPER} />
+          <path d="M2.2 8a5.8 5.8 0 0 0 11.6 0z" fill={colour} />
+          <circle cx="8" cy="8" r="5.8" fill="none" {...edge} />
+        </>
+      ) : (
+        <>
+          <circle cx="8" cy="8" r="4.6" fill={PAPER} stroke={colour} strokeWidth="2.4" />
+          <circle cx="8" cy="8" r="5.8" fill="none" {...edge} />
+        </>
+      )}
+    </svg>
+  );
+}
+
 export default function BasinMap({
   sites,
   streams,
+  lakes,
   coho,
   impaired,
   showCoho,
@@ -15,16 +103,19 @@ export default function BasinMap({
   selected,
   onSelect,
   focus,
+  drawerOpen,
 }: {
   sites: Site[];
-  streams: Collection;
-  coho: Collection;
-  impaired: Collection;
+  streams: Collection | null;
+  lakes: Collection | null;
+  coho: Collection | null;
+  impaired: Collection | null;
   showCoho: boolean;
   showImpaired: boolean;
   selected: Site | null;
   onSelect: (s: Site) => void;
   focus: number[] | null;
+  drawerOpen: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null),
     map = useRef<maplibregl.Map | null>(null),
@@ -40,9 +131,11 @@ export default function BasinMap({
     try {
       m = new maplibregl.Map({
         container: container.current,
-        center: [-122.065, 47.625],
-        zoom: 10.8,
-        attributionControl: { compact: true },
+        center: [-122.135, 47.625],
+        zoom: 10.4,
+        // On phones the map sits in a scrolling page: one finger scrolls the page, two move the map.
+        cooperativeGestures: innerWidth < 760,
+        attributionControl: { compact: false },
         style: {
           version: 8,
           sources: {
@@ -57,16 +150,18 @@ export default function BasinMap({
             {
               id: "background",
               type: "background",
-              paint: { "background-color": "#15252c" },
+              paint: { "background-color": PAPER },
             },
             {
+              // OSM tinted toward paper so it sits under the flat UI.
               id: "basemap",
               type: "raster",
               source: "basemap",
               paint: {
-                "raster-opacity": 0.6,
-                "raster-saturation": -1,
-                "raster-brightness-max": 0.35,
+                "raster-opacity": 0.45,
+                "raster-saturation": -0.6,
+                "raster-contrast": -0.1,
+                "raster-brightness-min": 0.15,
               },
             },
           ],
@@ -82,108 +177,111 @@ export default function BasinMap({
       "bottom-right",
     );
     m.on("error", () => setFailed(true));
-    m.on("load", () => {
-      for (const [name, data] of Object.entries({
-        streams,
-        coho,
-        impaired,
-        sites: { type: "FeatureCollection", features: siteRef.current },
-        selected: { type: "FeatureCollection", features: [] },
-      }))
-        m.addSource(name, { type: "geojson", data: data as Collection });
+    m.once("style.load", () => {
+      for (const name of [
+        "lakes",
+        "streams",
+        "coho",
+        "impaired",
+        "sites",
+        "selected",
+      ])
+        m.addSource(name, { type: "geojson", data: empty });
+      (m.getSource("sites") as GeoJSONSource).setData({
+        type: "FeatureCollection",
+        features: siteRef.current,
+      });
+      m.addLayer({
+        id: "lakes",
+        type: "fill",
+        source: "lakes",
+        paint: { "fill-color": "#8fc0b3", "fill-opacity": 0.92 },
+      });
+      m.addLayer({
+        id: "lake-shore",
+        type: "line",
+        source: "lakes",
+        paint: { "line-color": "#5f9a8c", "line-width": 1.2 },
+      });
       m.addLayer({
         id: "waterways",
         type: "line",
         source: "streams",
         paint: {
-          "line-color": "#47818c",
-          "line-width": 1.35,
-          "line-opacity": 0.65,
+          "line-color": "#8fb4a8",
+          "line-width": ["interpolate", ["linear"], ["zoom"], 9, 0.8, 14, 1.8],
+          "line-opacity": 0.95,
         },
       });
       m.addLayer({
         id: "impaired-fill",
         type: "fill",
         source: "impaired",
-        paint: { "fill-color": "#cf95db", "fill-opacity": 0.15 },
+        layout: { visibility: "none" },
+        paint: { "fill-color": "#7d4f78", "fill-opacity": 0.12 },
       });
       m.addLayer({
         id: "impaired",
         type: "line",
         source: "impaired",
+        layout: { visibility: "none" },
         paint: {
-          "line-color": "#cf95db",
-          "line-width": 3,
-          "line-opacity": 0.85,
+          "line-color": "#7d4f78",
+          "line-width": 2.6,
+          "line-opacity": 0.8,
         },
       });
       m.addLayer({
         id: "coho",
         type: "line",
         source: "coho",
+        layout: { visibility: "none" },
         paint: {
           "line-color": [
             "match",
             ["get", "CurrentAnadromousAccess"],
             "Accessible",
-            "#82cdbc",
+            RATING.passable,
             "Partially accessible",
-            "#f0ca78",
+            RATING.partial,
             "Inaccessible",
-            "#ea9175",
+            RATING.total,
             "No salmon habitat",
-            "#66717e",
-            "#a4aeb9",
+            "#9aa39f",
+            "#a9b3b0",
           ],
           "line-width": [
-            "interpolate", ["linear"], ["coalesce", ["get", "SCORE_02CF"], 0],
-            0, 1, 1, 5,
+            "interpolate",
+            ["linear"],
+            ["coalesce", ["get", "SCORE_02CF"], 0],
+            0,
+            1,
+            1,
+            5,
           ],
           "line-opacity": 0.85,
         },
       });
-      for (const status of ["total", "partial", "passable", "unknown"]) {
-        const canvas = document.createElement("canvas");
-        canvas.width = canvas.height = 28;
+      for (const status of Object.keys(RATING)) {
+        const size = 40,
+          canvas = document.createElement("canvas");
+        canvas.width = canvas.height = size;
         const c = canvas.getContext("2d")!;
-        c.fillStyle = (
-          {
-            total: "#ee9475",
-            partial: "#edcb7e",
-            passable: "#85cfc5",
-            unknown: "#a4aeb9",
-          } as Record<string, string>
-        )[status];
-        c.strokeStyle = "#14242c";
-        c.lineWidth = 3;
-        c.beginPath();
-        if (status === "total") c.rect(5, 5, 18, 18);
-        else if (status === "passable") {
-          c.moveTo(14, 2);
-          c.lineTo(26, 14);
-          c.lineTo(14, 26);
-          c.lineTo(2, 14);
-          c.closePath();
-        } else if (status === "unknown") {
-          c.moveTo(14, 3);
-          c.lineTo(26, 25);
-          c.lineTo(2, 25);
-          c.closePath();
-        } else c.arc(14, 14, 10, 0, Math.PI * 2);
-        c.fill();
-        c.stroke();
-        m.addImage(status, c.getImageData(0, 0, 28, 28));
+        drawGlyph(c, status, size);
+        m.addImage(status, c.getImageData(0, 0, size, size), {
+          pixelRatio: 2,
+        });
       }
       m.addLayer({
         id: "selected-halo",
         type: "circle",
         source: "selected",
         paint: {
-          "circle-radius": 17,
-          "circle-color": "#ffffff",
-          "circle-opacity": 0.13,
-          "circle-stroke-width": 1,
-          "circle-stroke-color": "#fff",
+          "circle-radius": 15,
+          "circle-color": PAPER,
+          "circle-opacity": 0.55,
+          "circle-stroke-width": 2.5,
+          "circle-stroke-color": INK,
         },
       });
       m.addLayer({
@@ -192,8 +290,29 @@ export default function BasinMap({
         source: "sites",
         layout: {
           "icon-image": ["get", "status"],
-          "icon-size": ["interpolate", ["linear"], ["zoom"], 9, 0.48, 13, 0.85],
+          "icon-size": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            9,
+            0.6,
+            13,
+            1,
+            16,
+            1.25,
+          ],
           "icon-allow-overlap": true,
+          "symbol-sort-key": [
+            "match",
+            ["get", "status"],
+            "total",
+            4,
+            "partial",
+            3,
+            "passable",
+            2,
+            1,
+          ],
         },
       });
       m.on("idle", () => {
@@ -228,6 +347,17 @@ export default function BasinMap({
         features: sites,
       });
   }, [sites, ready]);
+  // Overlays arrive after first paint; hand each to its source once loaded.
+  useEffect(() => {
+    if (!ready) return;
+    for (const [name, value] of Object.entries({
+      streams,
+      lakes,
+      coho,
+      impaired,
+    }))
+      if (value) (map.current?.getSource(name) as GeoJSONSource)?.setData(value);
+  }, [ready, streams, lakes, coho, impaired]);
   useEffect(() => {
     if (!ready) return;
     for (const id of ["impaired", "impaired-fill"])
@@ -250,24 +380,42 @@ export default function BasinMap({
       });
   }, [ready, selected]);
   useEffect(() => {
-    if (focus && ready)
-      map.current?.flyTo({
-        center: [focus[0], focus[1]],
-        zoom: 13,
-        duration: 1000,
-      });
+    if (!focus || !ready) return;
+    const duration = matchMedia("(prefers-reduced-motion:reduce)").matches
+      ? 0
+      : 900;
+    // A third value is a radius in km (the near-me search): frame the whole circle.
+    if (focus[2]) {
+      const dLat = focus[2] / 111,
+        dLon = dLat / Math.cos((focus[1] * Math.PI) / 180);
+      map.current?.fitBounds(
+        [
+          [focus[0] - dLon, focus[1] - dLat],
+          [focus[0] + dLon, focus[1] + dLat],
+        ],
+        { padding: 24, duration },
+      );
+      return;
+    }
+    map.current?.flyTo({
+      center: [focus[0], focus[1]],
+      zoom: 13,
+      duration,
+      offset: [innerWidth > 760 && drawerOpen ? -190 : 0, 0],
+    });
   }, [focus, ready]);
   return (
     <>
       <div
         className="map"
         ref={container}
+        role="region"
         aria-label="Interactive map of fish-passage sites"
       />
       {failed && (
-        <div className="map-notice">
-          Some map tiles are unavailable. Bundled records and the crossing list
-          remain available.
+        <div className="map-notice" role="status">
+          Some map tiles are unavailable. The records, counts and list still
+          work.
         </div>
       )}
     </>

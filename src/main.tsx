@@ -1,9 +1,29 @@
-import React from "react";
+import { StrictMode, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
-import App from "./App";
+import Story from "./Story";
 import "./style.css";
+import "./story.css";
+import "./explorer-skin.css";
+
+const Explorer = lazy(() => import("./App"));
+const view = new URLSearchParams(location.search).get("view");
 createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
+  <StrictMode>
+    {view === "map" || view === "lab" ? (
+      <Suspense
+        fallback={
+          <main className="loading">
+            <span className="wordmark" translate="no">
+              Culvert Cut
+            </span>
+            <p>Opening the basin…</p>
+          </main>
+        }
+      >
+        <Explorer initialTab={view === "map" ? "explore" : "lab"} />
+      </Suspense>
+    ) : (
+      <Story />
+    )}
+  </StrictMode>,
 );

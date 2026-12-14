@@ -68,10 +68,32 @@ export function filterSites(
     );
   });
 }
+const RATING: Record<string, string> = {
+  total: "a total barrier to fish",
+  partial: "a partial barrier to fish",
+  passable: "passable to fish",
+};
+/** Who a resident would write to, from the record's owner type. */
+export function recipient(owner: string) {
+  return (
+    {
+      City: "city public works",
+      County: "county roads",
+      State: "the state agency that owns it",
+      Private: "the landowner",
+      Tribal: "the tribe that owns it",
+    }[owner] ?? "public works"
+  );
+}
+/** A three-sentence note a resident can send, in plain words. */
 export function briefing(s: Site) {
   const p = s.properties,
-    [lon, lat] = s.geometry.coordinates;
-  return `Please review fish-passage Site ${p.id} at ${lat.toFixed(5)}, ${lon.toFixed(5)} on ${p.stream}. The bundled WDFW record lists ${p.status} passage status and ${p.feature.toLowerCase()} feature type. Could public works confirm the current condition, responsible owner, and next assessment or restoration step?`;
+    [lon, lat] = s.geometry.coordinates,
+    creek = /^unnamed/i.test(p.stream) ? "an unnamed stream" : p.stream,
+    where = p.road && !/^unnamed/i.test(p.road) ? `where ${p.road} crosses ${creek}` : `on ${creek}`,
+    rating = RATING[p.status] ? `rates it ${RATING[p.status]}` : "has not rated it yet",
+    when = p.survey ? ` as of its ${p.survey} survey` : "";
+  return `I'm writing about the crossing ${where} (WDFW fish passage site ${p.id}, at ${lat.toFixed(5)}, ${lon.toFixed(5)}). The state's fish passage inventory ${rating}${when}. Is a fix or a new survey planned, and how can residents help?`;
 }
 export function retrieve(
   q: string,

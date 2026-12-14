@@ -1,3 +1,28 @@
+# Culvert Cut • The Way Upstream
+
+An interactive fish passage story built on the original [Culvert Cut project](https://github.com/ethaenall/culvert-cut), revision bae6d19. This is an independent portfolio demonstration. The existing public demo and original narrated video describe the previous version.
+
+## Run the redesigned site
+
+Use Node 22.18 or newer. In this folder, run `npm ci` and `npm run dev -- --host 127.0.0.1`. Open the URL Vite prints. The story opens at the site root. Use `?view=map` for the basin explorer, `?view=map&site=920121` for a specific survey, or `?view=lab` for the existing evidence lab. The story works without any accounts, model downloads or API keys. The basemap uses online OpenStreetMap tiles.
+
+Run `npm run build` to produce a static dist directory. Serve it over HTTP. The optional local language model is separate from the story. Run `npm test` for the data tests. For browser checks, start Vite at port 5173 and run `npx playwright test` with Playwright Chromium installed.
+
+## What the demonstration covers
+
+1. **The river.** Scroll to follow a sockeye upstream under an old road bridge to a perched culvert, where it leaps and falls back. The camera holds there until you select Build a bridge (or scroll on past it, which builds it for you): the fill drops away, the abutments rise, the deck settles and the creek floods upstream as the fish carry on to spawning gravel. Put the culvert back to compare. This is an illustration with no hydraulic or biological model. The pause control in the scene's corner stops every animation on the page, and the page starts paused when the system asks for reduced motion.
+2. **The count.** Scroll to colour a map of the 1,366 WDFW-surveyed culverts in the bundled extract, the part of WRIA 8 east of Seattle between Renton and Woodinville, by rating: 825 were rated a total or partial barrier when surveyed. The barriers then recolour by recorded owner (cities 334, the county 235, private owners 170, the state 61, another or no recorded owner 25). Only the state's culverts fall under the 2013 federal culvert injunction (United States v. Washington). Built from public/data/story.json.
+3. **The choice.** Pick two of three culverts to replace on an imagined creek and see how much stream reopens. A pick can be taken back until both are placed. The creek and its distances are invented; the point is that a fix counts only when every crossing below it passes fish.
+4. **The check.** One real held-out test case (audit-015, Kelsey Creek at 118th Ave, rated passable) and the claim that it proves every upstream spawning ground is reachable. The visitor answers, then sees the base and trained model outputs from public/data/model-evaluation.json, unedited, with a link to that case in the Evidence lab.
+5. **The end.** Counts culverts in the same WDFW data with a recorded correction year that are now rated passable (38 since 1986), against the 825 rated barriers. "Find the ones near you" opens the basin explorer with culverts and barriers filtered and the near-me search running (`?view=map&culverts=1&barriers=1&near=1`); "See all 825" opens the same filters without location.
+
+## Maintaining the story
+
+Run `python3 scripts/story_data.py` after refreshing the GeoJSON as described below. This standard-library script rebuilds public/data/story.json. It also writes every culvert record as `[lon, lat, rating, owner]` and the barrier count by owner for the count chapter. The count map's lake shapes come from public/data/lakes.geojson, the OpenStreetMap outlines of Lake Washington (relation 2793848) and Lake Sammamish (relation 1784497), © OpenStreetMap contributors under the ODbL. It uses exact recorded stream names, keeps individual WDFW sites separate, selects named King County lines in WRIA 8 and simplifies nearby contextual streams. No site is snapped to a stream line. Zackuse has no matching named line and uses the survey coordinates only. Recheck the dated narrative and the two Zackuse IDs 920253 and 920121 when refreshing. Keep each explicit unknown classification. See ARTWORK.md for illustration provenance and public/river/licenses for font licenses. The share image is public/share.jpg; index.html points to it at the GitHub Pages address, so change that URL if the site is served elsewhere.
+
+---
+
+## Original project notes and training documentation
 # Culvert Cut
 
 **Follow the water.** A WRIA 8 map of real fish-passage barriers, habitat-access context, and water-quality assessments, with a trained local specialist that tests claims against official evidence.

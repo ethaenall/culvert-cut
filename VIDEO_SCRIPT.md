@@ -1,4 +1,28 @@
-# Culvert Cut — recorded demo and script
+# Culvert Cut — video script
+
+## Script for the redesigned story (to record)
+
+About 3:00. Written to be read aloud by the entrant, over a screen recording of the story at http://localhost:5173. Scroll steadily; every number below appears on screen and comes from the bundled data or the committed evaluation.
+
+Open with `docs/opener/culvert-cut-opener.mp4` (14 s, 1920x1080, silent): the title, the salmon failing at the pipe, the bridge going in, then "825 culverts east of Seattle are rated barriers to salmon." It is recorded from the live story; re-record it after any change with `node scripts/record_opener.mjs` while `npm run dev` is running.
+
+| Time | Screen | Narration |
+|---|---|---|
+| 0:00–0:12 | Title, salmon swimming | This is a sockeye heading upstream to spawn. Every year, a lot of them around Seattle don't make it, and the reason is usually a road. |
+| 0:12–0:35 | The culvert; the fish leaps and falls | Where a road crosses a creek, the water often runs through a pipe called a culvert. When the outlet hangs above the pool, the fish can't get in. Above the road, the creek is empty. |
+| 0:35–0:50 | Press "Build a bridge" | Replace the pipe with a bridge, and the creek above is open again. That's the whole fix. |
+| 0:50–1:20 | The count | That was one culvert. East of Seattle, the state has surveyed 1,366. 825 were rated barriers to fish. Most are on public roads, and only the state's 61 are under a court order to be fixed. The other 764 have no deadline. |
+| 1:20–1:50 | The puzzle: Ridge Ln and Fern Way first, then Again, then Mill Rd and Ridge Ln | Fixing one isn't always enough. On this example creek I have two bridges. The obvious move is the two with the most creek above them, Ridge Lane and Fern Way. That opens only 3 miles: nothing gets past Mill Road below Ridge Lane. Fix Mill Road first, then Ridge Lane, and it's 8. The order matters more than the size. |
+| 1:50–2:30 | The check: pick "Not established", answers appear | That leap, from "this crossing passes fish" to "the whole creek is open", is easy to make with real records too. So I trained a small model, Qwen 1.5B, on this basin's records to catch it. Here's a real record it never saw in training. Untrained, it says the claim is contradicted, with no source, even though its own reason says the record is silent. Trained, it says the claim is not established, and cites the site. Across 120 held-out checks it went from 40 right to 116, and all four misses are published. |
+| 2:30–3:00 | The end; open "Find the ones near you" | 38 culvert fixes on record since 1986. 825 to go. This map shows the ones near you, with who owns the road, the official report, and a note you can send them. Culvert Cut: the roads that stop salmon. |
+
+Recording tips: use a 1440×900 window, turn on the system's normal motion setting, and pause briefly after each click so the animation lands.
+
+---
+
+## Previous recording (lab-first version)
+
+The recording below describes the earlier, lab-first version of the site. Keep it for reference or replace it with a recording of the script above.
 
 Runtime: approximately 3:09 (within 2:45–3:15). This is an actual recording of the local app, with macOS Samantha synthesized narration. It is not presented as a student speaking. No generated video scenes or invented model responses are used.
 

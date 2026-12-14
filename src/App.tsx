@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   ArrowUpRight,
   ArrowRight,
   Check,
@@ -7,19 +8,19 @@ import {
   Copy,
   Droplets,
   Fish,
-  Layers,
   LocateFixed,
-  MapPin,
+  Mail,
   Search,
   Upload,
   X,
-  Waves,
 } from "lucide-react";
-import BasinMap from "./Map";
+import BasinMap, { Glyph } from "./Map";
 import EvidenceLab from "./EvidenceLab";
 import {
   answer,
   briefing,
+  distance,
+  recipient,
   filterSites,
   firstFlush,
   retrieve,
@@ -39,52 +40,78 @@ type Story = {
 };
 type Bundle = {
   sites: Site[];
-  streams: Collection;
-  coho: Collection;
-  impaired: Collection;
   stories: Story[];
   snippets: Snippet[];
   manifest: { retrievedAt: string };
 };
+type LayerName = "streams" | "lakes" | "coho" | "impaired";
+const BASE = import.meta.env.BASE_URL;
+const getJSON = (file: string) =>
+  fetch(`${BASE}data/${file}`).then((r) => {
+    if (!r.ok) throw Error(file);
+    return r.json();
+  });
+const STATUSES = ["total", "partial", "passable", "unknown"] as const;
 const labels: Record<string, string> = {
-  total: "Total barrier",
-  partial: "Partial barrier",
-  passable: "Passable",
-  unknown: "Unknown",
+  total: "Blocked",
+  partial: "Partly blocked",
+  passable: "Open",
+  unknown: "Not rated",
 };
+const layerNames: Record<LayerName, string> = {
+  streams: "streams",
+  lakes: "lakes",
+  coho: "coho habitat",
+  impaired: "polluted waters",
+};
+const fmt = (n: number) => n.toLocaleString("en-US");
+const isCulvert = (s: Site) => s.properties.feature === "Culvert";
+const isBarrier = (s: Site) =>
+  s.properties.status === "total" || s.properties.status === "partial";
+const publicOwners = new Set(["City", "County", "State", "Tribal"]);
 function Toggle({
   label,
   checked,
   onChange,
+  title,
 }: {
   label: string;
   checked: boolean;
   onChange: () => void;
+  title?: string;
 }) {
   return (
-    <label className="toggle-row">
+    <label className="toggle-row" title={title}>
       <span>{label}</span>
       <input type="checkbox" checked={checked} onChange={onChange} />
-      <span className="switch" />
+      <span className="switch" aria-hidden="true" />
     </label>
   );
 }
-export default function App() {
+/** WDFW writes "unnamed" for creeks without a name; say so in words. */
+const streamName = (s: string) => (/^unnamed/i.test(s) ? "Unnamed stream" : s);
+export default function App({ initialTab }: { initialTab: string }) {
+  const params = useMemo(() => new URLSearchParams(location.search), []);
   const [data, setData] = useState<Bundle | null>(null),
+    [layers, setLayers] = useState<Partial<Record<LayerName, Collection>>>(
+      {},
+    ),
     [error, setError] = useState(""),
     [selected, setSelected] = useState<Site | null>(null),
     [focus, setFocus] = useState<number[] | null>(null),
     [story, setStory] = useState<Story | null>(null);
-  const [barriers, setBarriers] = useState(false),
+  const [barriers, setBarriers] = useState(params.get("barriers") === "1"),
     [fish, setFish] = useState(false),
-    [culverts, setCulverts] = useState(false),
+    [culverts, setCulverts] = useState(params.get("culverts") === "1"),
     [near, setNear] = useState<number[] | null>(null),
     [search, setSearch] = useState(""),
     [showCoho, setShowCoho] = useState(false),
     [showImpaired, setShowImpaired] = useState(false),
     [rain, setRain] = useState(false),
-    [showFlush, setShowFlush] = useState(true),
-    [tab, setTab] = useState("lab"),
+    [showFlush, setShowFlush] = useState(false),
+    // Set when location was refused and the search fell back to a landmark.
+    [nearPlace, setNearPlace] = useState<string | null>(null),
+    [tab, setTab] = useState(initialTab),
     [toast, setToast] = useState(""),
     [question, setQuestion] = useState(""),
     [response, setResponse] = useState<Sentence[]>([]),
@@ -94,40 +121,25 @@ export default function App() {
     [showSources, setShowSources] = useState(false),
     [listOpen, setListOpen] = useState(false),
     [photoCount, setPhotoCount] = useState(0);
+  const requested = useRef(new Set<LayerName>()),
+    autoNear = useRef(params.get("near") === "1");
   useEffect(() => {
-    const names = [
-      "sites",
-      "streams",
-      "coho",
-      "impaired",
-      "stories",
-      "snippets",
-      "manifest",
-    ];
     Promise.all(
-      names.map((n) =>
-        fetch(
-          `${import.meta.env.BASE_URL}data/${n}.${["sites", "streams", "coho", "impaired"].includes(n) ? "geojson" : "json"}`,
-        ).then((r) => {
-          if (!r.ok) throw Error(n);
-          return r.json();
-        }),
+      ["sites.geojson", "stories.json", "snippets.json", "manifest.json"].map(
+        getJSON,
       ),
     )
-      .then(([s, streams, coho, impaired, stories, snippets, manifest]) =>
-        setData({
-          sites: s.features,
-          streams,
-          coho,
-          impaired,
-          stories,
-          snippets,
-          manifest,
-        }),
-      )
+      .then(([s, stories, snippets, manifest]) => {
+        const id = params.get("site");
+        const target = s.features.find(
+          (item: Site) => item.properties.id === id,
+        );
+        if (target) choose(target);
+        setData({ sites: s.features, stories, snippets, manifest });
+      })
       .catch(() =>
         setError(
-          "Bundled data could not be loaded. Reload the page or run npm run dev from the project folder.",
+          "The bundled records could not be loaded. Reload the page, or run npm run dev from the project folder.",
         ),
       );
     try {
@@ -138,24 +150,145 @@ export default function App() {
       /* private storage unavailable */
     }
   }, []);
+  // Heavy overlays load on demand: streams and lakes once the map is shown,
+  // coho (9.5 MB) and polluted waters (3 MB) only when first switched on.
+  const need = useCallback((name: LayerName) => {
+    if (requested.current.has(name)) return;
+    requested.current.add(name);
+    getJSON(`${name}.geojson`)
+      .then((c: Collection) => setLayers((l) => ({ ...l, [name]: c })))
+      .catch(() => {
+        requested.current.delete(name);
+        if (name === "coho") setShowCoho(false);
+        if (name === "impaired") setShowImpaired(false);
+        setToast(
+          `The ${layerNames[name]} layer didn’t load. Check your connection and switch it on again.`,
+        );
+      });
+  }, []);
+  useEffect(() => {
+    if (tab !== "lab") {
+      need("lakes");
+      need("streams");
+    }
+  }, [tab, need]);
+  useEffect(() => {
+    if (showCoho) need("coho");
+  }, [showCoho, need]);
+  useEffect(() => {
+    if (showImpaired) need("impaired");
+  }, [showImpaired, need]);
+  useEffect(() => {
+    if (data && autoNear.current) {
+      autoNear.current = false;
+      locate();
+    }
+  }, [data]);
+  // Keep the address bar in step with the view and its main filters so a
+  // reload or a shared link opens the same map.
+  useEffect(() => {
+    if (!data) return;
+    const q = new URLSearchParams(location.search);
+    q.set("view", tab === "lab" ? "lab" : "map");
+    const flag = (key: string, on: boolean) =>
+      on ? q.set(key, "1") : q.delete(key);
+    flag("culverts", tab !== "lab" && culverts);
+    flag("barriers", tab !== "lab" && barriers);
+    flag("near", tab !== "lab" && !!near);
+    if (tab !== "lab" && selected) q.set("site", selected.properties.id);
+    else q.delete("site");
+    if (tab !== "lab") q.delete("case");
+    const next = `?${q.toString().replaceAll("%2C", ",")}`;
+    if (next !== location.search) history.replaceState(null, "", next);
+  }, [data, tab, culverts, barriers, near, selected]);
+  useEffect(() => {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    const before = meta?.getAttribute("content");
+    meta?.setAttribute("content", "#efe4c8");
+    return () => {
+      if (before) meta?.setAttribute("content", before);
+    };
+  }, []);
   useEffect(() => {
     if (toast) {
-      const t = setTimeout(() => setToast(""), 4000);
+      const t = setTimeout(() => setToast(""), 4500);
       return () => clearTimeout(t);
     }
   }, [toast]);
-  const visible = useMemo(
+  // Keyboard focus follows the panels: into a drawer when it opens, back to what opened it when it closes.
+  const listButton = useRef<HTMLButtonElement>(null),
+    drawerClose = useRef<HTMLButtonElement>(null),
+    opener = useRef<HTMLElement | null>(null);
+  const drawerOpen = !!(selected || story);
+  useEffect(() => {
+    if (drawerOpen) {
+      const a = document.activeElement as HTMLElement | null;
+      if (!opener.current && a && a !== document.body && !a.closest(".drawer")) opener.current = a;
+      drawerClose.current?.focus({ preventScroll: true });
+      return;
+    }
+    const back = opener.current;
+    opener.current = null;
+    if (back?.isConnected) back.focus({ preventScroll: true });
+  }, [drawerOpen, selected, story]);
+  function closeDrawer() {
+    setSelected(null);
+    setStory(null);
+  }
+  function closeList() {
+    setListOpen(false);
+    listButton.current?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (!showSources && !listOpen && !drawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (showSources) setShowSources(false);
+      else if (drawerOpen) closeDrawer();
+      else closeList();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [showSources, listOpen, drawerOpen]);
+  useEffect(() => {
+    if ((selected || story) && matchMedia("(max-width:760px), (max-height:560px)").matches) {
+      document.querySelector(".map-area")?.scrollIntoView({ block: "start" });
+    }
+  }, [selected, story]);
+  const base = useMemo(
     () =>
       filterSites(data?.sites || [], {
-        barriers,
+        barriers: false,
         fish,
-        culverts,
+        culverts: false,
         near,
         search,
       }),
-    [data, barriers, fish, culverts, near, search],
+    [data, fish, near, search],
   );
+  // "Culverts only" means WDFW FeatureType "Culvert" exactly, and "Barriers
+  // only" means rated total or partial — the same rules the story counts with.
+  const pool = useMemo(
+    () => (culverts ? base.filter(isCulvert) : base),
+    [base, culverts],
+  );
+  const visible = useMemo(() => {
+    const v = barriers ? pool.filter(isBarrier) : pool;
+    // Near me: nearest first, so the records list starts with the closest crossing.
+    return near
+      ? [...v].sort(
+          (a, b) =>
+            distance(a.geometry.coordinates, near) -
+            distance(b.geometry.coordinates, near),
+        )
+      : v;
+  }, [pool, barriers, near]);
   function choose(s: Site) {
+    // A row in the list unmounts when the list closes, so the way back is the list's own button.
+    if (!opener.current) {
+      const a = document.activeElement as HTMLElement | null;
+      opener.current = a?.closest(".records-panel") ? listButton.current : a && a !== document.body ? a : null;
+    }
     setSelected(s);
     setFocus(s.geometry.coordinates);
     setStory(null);
@@ -168,9 +301,10 @@ export default function App() {
     }
     const fallback = () => {
       setNear([-122.0356, 47.6163]);
-      setFocus([-122.0356, 47.6163]);
+      setFocus([-122.0356, 47.6163, 5]);
+      setNearPlace("Sammamish City Hall");
       setToast(
-        "Location unavailable. Showing 5 km around Sammamish City Hall.",
+        "Location unavailable. Showing 5 km around Sammamish City Hall instead.",
       );
     };
     if (!navigator.geolocation) return fallback();
@@ -178,9 +312,10 @@ export default function App() {
       (p) => {
         const loc = [p.coords.longitude, p.coords.latitude];
         setNear(loc);
-        setFocus(loc);
+        setFocus([...loc, 5]);
+        setNearPlace(null);
         setToast(
-          "Showing records within 5 km. Location stays in this session.",
+          "Showing records within 5 km. Your location stays in this tab.",
         );
       },
       fallback,
@@ -210,7 +345,7 @@ export default function App() {
         result = body.sentences;
         setModelStatus(body.mode);
       } catch {
-        setToast("Local model unavailable; using grounded templates.");
+        setToast("Local model unavailable, so the answer uses grounded templates.");
       }
     }
     setResponse(result);
@@ -220,9 +355,10 @@ export default function App() {
     if (!selected) return;
     try {
       await navigator.clipboard.writeText(briefing(selected));
-      setToast("Three-sentence briefing copied.");
+      setToast("Note copied. Paste it into an email.");
     } catch {
-      setToast("Clipboard unavailable. Select and copy the briefing below.");
+      setToast("Clipboard unavailable. The note is open below; select it and copy it by hand.");
+      document.querySelector<HTMLDetailsElement>(".drawer details")?.setAttribute("open", "");
     }
   }
   async function photo(file?: File) {
@@ -245,13 +381,13 @@ export default function App() {
           siteId: selected.properties.id,
           createdAt: new Date().toISOString(),
           image: reader.result,
-          status: "queued locally — mock",
+          status: "queued locally (mock)",
         });
         localStorage.setItem("culvert-reports", JSON.stringify(reports));
         setPhotoCount(reports.length);
         setToast("Photo queued on this device only. Nothing was submitted.");
       } catch {
-        setToast("Local storage is unavailable or full. Photo was not saved.");
+        setToast("Local storage is unavailable or full, so the photo was not saved.");
       }
     };
     reader.readAsDataURL(file);
@@ -259,57 +395,79 @@ export default function App() {
   if (error)
     return (
       <main className="loading">
-        <Waves />
-        <h1>Culvert Cut</h1>
+        <span className="wordmark" translate="no">
+          Culvert Cut
+        </span>
         <p role="alert">{error}</p>
-        <button onClick={() => location.reload()}>Retry</button>
+        <button className="cta" onClick={() => location.reload()}>
+          Reload
+        </button>
+        <a className="text-link" href={BASE}>
+          Back to story
+        </a>
       </main>
     );
   if (!data)
     return (
       <main className="loading">
-        <Waves size={44} />
-        <h1>Follow the water.</h1>
+        <span className="wordmark" translate="no">
+          Culvert Cut
+        </span>
         <p>Loading the basin’s official records…</p>
       </main>
     );
   const p = selected?.properties;
-  const counts = {
-    total: visible.filter((s) => s.properties.status === "total").length,
-    partial: visible.filter((s) => s.properties.status === "partial").length,
-  };
+  const counts = Object.fromEntries(
+    STATUSES.map((k) => [
+      k,
+      visible.filter((s) => s.properties.status === k).length,
+    ]),
+  ) as Record<(typeof STATUSES)[number], number>;
+  const noun = culverts ? "culvert" : "crossing";
+  const plural = (n: number) => (n === 1 ? noun : `${noun}s`);
+  const scope = [
+    near && "within 5 km",
+    fish && "with fish use recorded",
+    search.trim() && `matching “${search.trim()}”`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const headline = barriers
+    ? visible.length === 1
+      ? `${noun} rated a barrier`
+      : `${noun}s rated barriers`
+    : `${plural(visible.length)} on record`;
+  const sub = barriers
+    ? `${fmt(counts.total)} blocked and ${fmt(counts.partial)} partly blocked, out of ${fmt(pool.length)} ${plural(pool.length)}${scope ? ` ${scope}` : ""}.`
+    : `${fmt(counts.total)} blocked, ${fmt(counts.partial)} partly blocked, ${fmt(counts.passable)} open and ${fmt(counts.unknown)} not rated${scope ? `, ${scope}` : ""}.`;
+  // The story counts culverts only; say why the unfiltered map shows more.
+  const mix = culverts
+    ? ""
+    : `Crossings include ${fmt(data.sites.filter((s) => s.properties.feature === "Culvert").length)} culverts, plus dams, fishways and other structures.`;
+  const viewButton = (id: string, label: string) => (
+    <button
+      className={tab === id ? "active" : ""}
+      aria-pressed={tab === id}
+      onClick={() => setTab(id)}
+    >
+      {label}
+    </button>
+  );
   return (
     <div className="app">
-      <header>
-        <a className="brand" href={import.meta.env.BASE_URL}>
-          <span className="brand-mark">
-            <Waves size={26} />
-          </span>
+      <header className="topbar">
+        <span className="wordmark" translate="no">
           Culvert Cut
-          <span className="brand-divider" />
-          <span className="brand-sub">FOLLOW THE WATER</span>
+        </span>
+        <a className="back-link" href={BASE}>
+          <ArrowLeft size={17} aria-hidden="true" />
+          Back to story
         </a>
-        <nav>
-          <button
-            className={tab === "lab" ? "active" : ""}
-            onClick={() => setTab("lab")}
-          >
-            Evidence lab
-          </button>
-          <button
-            className={tab === "explore" ? "active" : ""}
-            onClick={() => setTab("explore")}
-          >
-            Explore the basin
-          </button>
-          <button
-            className={tab === "ask" ? "active" : ""}
-            onClick={() => setTab("ask")}
-          >
-            Ask this basin <ArrowUpRight size={14} />
-          </button>
+        <nav aria-label="Views">
+          {viewButton("explore", "Explore the basin")}
+          {viewButton("ask", "Ask this basin")}
+          {viewButton("lab", "Evidence lab")}
         </nav>
-        <span className="live-dot">BUNDLED OFFICIAL DATA</span>
       </header>
       {tab === "lab" ? (
         <EvidenceLab
@@ -323,44 +481,53 @@ export default function App() {
           }}
         />
       ) : (
-        <div className="workspace">
+        <div className={`workspace ${tab}`}>
+          {tab === "explore" && (
+            <section className="tally-panel" aria-labelledby="count-heading">
+              <p
+                className="kicker"
+                title="Washington’s Water Resource Inventory Area 8 (WRIA 8)"
+              >
+                Lake Washington area · WDFW records
+              </p>
+              <div aria-live="polite" aria-atomic="true">
+                <h1 id="count-heading">
+                  <span className="tally-num">{fmt(visible.length)}</span>{" "}
+                  <span className="tally-words">{headline}</span>
+                </h1>
+                <p className="tally-sub">{sub}</p>
+                {mix && <p className="tally-sub">{mix}</p>}
+              </div>
+              <ul className="legend" aria-label="Map key">
+                {STATUSES.map((k) => (
+                  <li key={k}>
+                    <Glyph status={k} />
+                    {labels[k]}
+                  </li>
+                ))}
+              </ul>
+              <button
+                ref={listButton}
+                className="list-button"
+                aria-expanded={listOpen}
+                onClick={() => setListOpen(!listOpen)}
+              >
+                Browse records <ChevronDown size={16} aria-hidden="true" />
+              </button>
+            </section>
+          )}
           <aside className="sidebar">
-            <div className="eyebrow">
-              <span className="tiny-line" /> WRIA 08 · WASHINGTON
-            </div>
-            <h1>
-              Small crossings.
-              <br />
-              <span>Big consequences.</span>
-            </h1>
-            <p className="intro">
-              Trace the barriers between our streets and salmon habitat.
-            </p>
-            <div className="basin-label">
-              <MapPin size={15} />
-              <span>Lake Washington · Cedar · Sammamish</span>
-            </div>
-            <div className="tabs">
-              <button
-                className={tab === "explore" ? "active" : ""}
-                onClick={() => setTab("explore")}
-              >
-                Explore
-              </button>
-              <button
-                className={tab === "ask" ? "active" : ""}
-                onClick={() => setTab("ask")}
-              >
-                Ask this basin <span>↗</span>
-              </button>
-            </div>
             {tab === "explore" ? (
               <>
                 <label className="search">
-                  <Search size={17} />
+                  <Search size={17} aria-hidden="true" />
                   <input
+                    type="search"
+                    name="site-search"
+                    autoComplete="off"
+                    spellCheck={false}
                     aria-label="Search stream or Site ID"
-                    placeholder="Stream, crossing, or site ID"
+                    placeholder="Stream, road or site ID…"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
@@ -369,11 +536,16 @@ export default function App() {
                       aria-label="Clear search"
                       onClick={() => setSearch("")}
                     >
-                      <X size={14} />
+                      <X size={16} />
                     </button>
                   )}
                 </label>
-                <div className="section-label">NARROW YOUR SEARCH</div>
+                <h2 className="section-label">Filter</h2>
+                <Toggle
+                  label="Culverts only"
+                  checked={culverts}
+                  onChange={() => setCulverts(!culverts)}
+                />
                 <Toggle
                   label="Barriers only"
                   checked={barriers}
@@ -384,59 +556,58 @@ export default function App() {
                   checked={fish}
                   onChange={() => setFish(!fish)}
                 />
-                <Toggle
-                  label="Culverts only"
-                  checked={culverts}
-                  onChange={() => setCulverts(!culverts)}
-                />
                 <button
                   className={`near-button ${near ? "chosen" : ""}`}
+                  aria-pressed={!!near}
                   onClick={locate}
                 >
-                  <LocateFixed size={15} />
-                  {near ? "Within 5 km · clear" : "Find crossings near me"}
-                  <ArrowUpRight size={14} />
+                  <LocateFixed size={17} aria-hidden="true" />
+                  {near
+                    ? `Within 5 km${nearPlace ? ` of ${nearPlace}` : ""} · clear`
+                    : "Find crossings near me"}
                 </button>
-                <div className="section-label with-icon">
-                  <Layers size={14} /> SEE THE WHOLE STREAM
-                </div>
+                <h2 className="section-label">Map layers</h2>
                 <Toggle
                   label="Coho potential / access"
                   checked={showCoho}
                   onChange={() => setShowCoho(!showCoho)}
                 />
+                {showCoho && !layers.coho && (
+                  <p className="layer-note">Loading coho habitat…</p>
+                )}
+                {showCoho && layers.coho && (
+                  <p className="layer-note">
+                    <i className="line accessible" /> reachable{" "}
+                    <i className="line partial" /> partly reachable{" "}
+                    <i className="line total" /> cut off. Thicker lines mean
+                    more modeled coho habitat. Most access values in this
+                    snapshot are missing, and potential is not observed fish.
+                  </p>
+                )}
                 <Toggle
-                  label="303(d) impaired waters"
+                  label="Polluted waters"
+                  title="Washington Ecology’s 303(d) list of impaired waters"
                   checked={showImpaired}
                   onChange={() => setShowImpaired(!showImpaired)}
                 />
-                {showCoho && (
-                  <p className="layer-note">
-                    Access: <i className="accessible" /> accessible ·{" "}
-                    <i className="partial" /> partial · <i className="total" />{" "}
-                    inaccessible · gray: unknown / no potential habitat. Thicker
-                    lines indicate higher coho potential. Most access values in
-                    this snapshot are missing or unrecognized; potential is not
-                    observed fish presence.
-                  </p>
-                )}
                 {showImpaired && (
-                  <p className="layer-note purple">
-                    Ecology assessment areas · all listed parameters. Click a
-                    story or ask about temperature / dissolved oxygen.
+                  <p className="layer-note">
+                    {layers.impaired
+                      ? "Ecology assessment areas, all listed pollutants. Open a water-quality field note or ask about temperature."
+                      : "Loading polluted waters…"}
                   </p>
                 )}
                 <Toggle
-                  label="First-flush advisory"
+                  label="Rain runoff reminder (demo)"
                   checked={showFlush}
                   onChange={() => setShowFlush(!showFlush)}
                 />
                 <div className="stories-heading">
-                  <span className="section-label">FIELD NOTES</span>
+                  <h2 className="section-label">Field notes</h2>
                   <span>12 places to start</span>
                 </div>
                 <div className="story-list">
-                  {data.stories.map((s, i) => (
+                  {data.stories.map((s) => (
                     <button
                       key={s.title}
                       className="story-row"
@@ -453,30 +624,24 @@ export default function App() {
                         if (s.tag === "Water quality") setShowImpaired(true);
                       }}
                     >
-                      <span className="story-number">
-                        {String(i + 1).padStart(2, "0")}
-                      </span>
                       <span>
                         <strong>{s.title}</strong>
                         <small>{s.tag}</small>
                       </span>
-                      <ArrowUpRight size={16} />
+                      <ArrowRight size={16} aria-hidden="true" />
                     </button>
                   ))}
                 </div>
               </>
             ) : (
               <div className="ask-panel">
-                <div className="model-badge">
-                  <span /> {modelStatus}
-                </div>
-                <h2>
-                  A small specialist.
-                  <br />A traceable answer.
-                </h2>
+                <p className="kicker">
+                  <span className="model-dot" /> {modelStatus}
+                </p>
+                <h1>Ask about a stream or site</h1>
                 <p>
-                  Ask about a stream, a Site ID, or what an official record
-                  means.
+                  Ask about a stream, a site ID, or what an official record
+                  means. Each answer cites the record it came from.
                 </p>
                 <form
                   onSubmit={(e) => {
@@ -486,17 +651,19 @@ export default function App() {
                 >
                   <textarea
                     aria-label="Ask this basin"
+                    name="question"
+                    autoComplete="off"
                     value={question}
                     onChange={(e) => setQuestion(e.target.value)}
                     placeholder="What do we know about Zackuse Creek?"
                     maxLength={1500}
                   />
                   <button
-                    className="primary"
+                    className="cta"
                     disabled={asking || !question.trim()}
                   >
                     {asking ? "Retrieving…" : "Ask the basin"}
-                    <ArrowRight size={17} />
+                    <ArrowRight size={17} aria-hidden="true" />
                   </button>
                 </form>
                 <div className="suggestions">
@@ -507,11 +674,10 @@ export default function App() {
                   ].map((q) => (
                     <button key={q} onClick={() => ask(q)}>
                       {q}
-                      <ArrowUpRight size={12} />
                     </button>
                   ))}
                 </div>
-                <div className="answer" aria-live="polite">
+                <div className="ask-answer" aria-live="polite">
                   {response.map((r, i) => (
                     <p key={i}>
                       {r.text}{" "}
@@ -532,118 +698,83 @@ export default function App() {
                   onChange={() => setLocalModel(!localModel)}
                 />
                 <p className="layer-note">
-                  No external LLM APIs. Each answer uses retrieved records.
-                  Missing evidence stays unknown.
+                  No external AI services. Each answer uses retrieved records,
+                  and missing evidence stays unknown.
                 </p>
               </div>
             )}
-            <footer>
-              <span className="footer-logo">
-                <Fish size={16} /> EARTH FORWARD / 2026
-              </span>
+            <footer className="side-foot">
               <button onClick={() => setShowSources(true)}>
-                Sources & limitations <ArrowUpRight size={12} />
+                Sources & limitations
               </button>
+              <a href="https://birchenall.dev" target="_blank" rel="noopener">
+                birchenall.dev ↗
+              </a>
+              <span>Built for NextStep Hacks 2026</span>
             </footer>
           </aside>
           <main className="map-area">
             <BasinMap
               sites={visible}
-              streams={data.streams}
-              coho={data.coho}
-              impaired={data.impaired}
+              streams={layers.streams || null}
+              lakes={layers.lakes || null}
+              coho={layers.coho || null}
+              impaired={layers.impaired || null}
               showCoho={showCoho}
               showImpaired={showImpaired}
               selected={selected}
               onSelect={choose}
               focus={focus}
+              drawerOpen={!!(selected || story)}
             />
-            <div className="map-top">
-              <div className="map-title">
-                <span className="eyebrow">ONE BASIN. CONNECTED PRESSURES.</span>
-                <span>
-                  Passage <span className="muted">/</span> Habitat{" "}
-                  <span className="muted">/</span> Water quality
-                </span>
+            {showFlush && (
+              <div className="map-top">
+                <button
+                  className={`demo-button ${rain ? "chosen" : ""}`}
+                  aria-pressed={rain}
+                  onClick={() => setRain(!rain)}
+                >
+                  <Droplets size={16} aria-hidden="true" /> Simulate rain
+                  (demo)
+                </button>
               </div>
-              <button
-                className={`demo-button ${rain ? "chosen" : ""}`}
-                onClick={() => setRain(!rain)}
-              >
-                <Droplets size={15} /> Demo rain <span className="demo-light" />
-              </button>
-            </div>
+            )}
             {showFlush && firstFlush(rain, 6) && (
-              <div className="flush-banner">
-                <Droplets size={21} />
+              <div className="flush-banner" role="status">
+                <Droplets size={20} aria-hidden="true" />
                 <div>
-                  <strong>First-flush window</strong>
-                  <p>Don’t wash the car into the storm drain.</p>
+                  <strong>
+                    Rain runoff reminder <span className="demo-tag">Demo</span>
+                  </strong>
+                  <p>
+                    The first rain after a dry spell washes street grime into
+                    creeks. Don’t wash the car into the storm drain.
+                  </p>
                   <small>
-                    DEMO HEURISTIC · rain next 24h + 6 canned dry days · no
-                    chemistry sensor
+                    Shown because Simulate rain is on and 6 dry days are
+                    assumed. Not a forecast or a sensor reading.
                   </small>
                 </div>
               </div>
             )}
-            <div className="map-bottom">
-              <div className="summary-card">
-                <div className="summary-head">
-                  <span className="eyebrow">
-                    THE INVENTORY · CURRENT FILTERS
-                  </span>
-                  <button onClick={() => setListOpen(!listOpen)}>
-                    Browse records <ChevronDown size={13} />
-                  </button>
-                </div>
-                <div className="stats">
-                  <div>
-                    <b>{visible.length.toLocaleString()}</b>
-                    <span>crossings in filters</span>
-                  </div>
-                  <div>
-                    <b className="coral">{counts.total}</b>
-                    <span>total barriers</span>
-                  </div>
-                  <div>
-                    <b className="sand">{counts.partial}</b>
-                    <span>partial barriers</span>
-                  </div>
-                </div>
-                <div className="legend">
-                  {Object.keys(labels).map((k) => (
-                    <span key={k}>
-                      <i className={`symbol ${k}`} />
-                      {labels[k]}
-                    </span>
-                  ))}
-                </div>
-                <p className="inventory-note">
-                  An incomplete inventory. Unknown never means passable.
-                </p>
-              </div>
-              <div className="map-scale-label">
-                47.62° N &nbsp; 122.04° W<br />
-                <span>LAKE SAMMAMISH BASIN</span>
-              </div>
-            </div>
             {listOpen && (
-              <section className="records-panel">
+              <section className="records-panel" aria-label="Crossing records">
                 <div className="drawer-top">
                   <h2>Crossing records</h2>
                   <button
+                    className="icon-button"
                     aria-label="Close crossing list"
-                    onClick={() => setListOpen(false)}
+                    onClick={closeList}
                   >
-                    <X />
+                    <X size={20} />
                   </button>
                 </div>
                 <p>
-                  {visible.length} matching records. Use the stream / ID search
-                  to narrow.
+                  {fmt(visible.length)} matching records. Search a stream or
+                  site ID to narrow the list.
                 </p>
                 {visible.length === 0 ? (
-                  <p>No sites match these filters.</p>
+                  <p>No records match these filters.</p>
                 ) : (
                   visible.slice(0, 150).map((s) => (
                     <button
@@ -651,20 +782,20 @@ export default function App() {
                       key={s.properties.id}
                       onClick={() => choose(s)}
                     >
-                      <i className={`symbol ${s.properties.status}`} />
+                      <Glyph status={s.properties.status} />
                       <span>
-                        {s.properties.stream}
+                        {streamName(s.properties.stream)}
                         <small>
                           {s.properties.id} · {s.properties.road}
                         </small>
                       </span>
-                      <ArrowRight size={14} />
+                      <ArrowRight size={15} aria-hidden="true" />
                     </button>
                   ))
                 )}
                 {visible.length > 150 && (
                   <p>
-                    Showing the first 150; search to locate any bundled record.
+                    Showing the first 150. Search to find any other record.
                   </p>
                 )}
               </section>
@@ -672,17 +803,16 @@ export default function App() {
             {(selected || story) && (
               <section className="drawer" aria-label="Crossing details">
                 <div className="drawer-top">
-                  <span className="eyebrow">
-                    {story ? "FIELD NOTE" : "OFFICIAL INVENTORY RECORD"}
+                  <span className="kicker">
+                    {story ? "Field note" : "State fish passage record"}
                   </span>
                   <button
+                    className="icon-button"
+                    ref={drawerClose}
                     aria-label="Close details"
-                    onClick={() => {
-                      setSelected(null);
-                      setStory(null);
-                    }}
+                    onClick={closeDrawer}
                   >
-                    <X size={19} />
+                    <X size={20} />
                   </button>
                 </div>
                 {story && (
@@ -692,8 +822,8 @@ export default function App() {
                     <p>{story.description}</p>
                     {story.illustrative && (
                       <small>
-                        Illustrative pin pending live join · approximate viewing
-                        context.
+                        Illustrative pin, not yet joined to a record. The
+                        location is approximate.
                       </small>
                     )}
                     {story.compareSiteId && (
@@ -707,7 +837,8 @@ export default function App() {
                           )
                         }
                       >
-                        Compare City-owned crossing <ArrowRight size={15} />
+                        Compare City-owned crossing{" "}
+                        <ArrowRight size={16} aria-hidden="true" />
                       </button>
                     )}
                   </div>
@@ -715,13 +846,13 @@ export default function App() {
                 {p && selected && (
                   <>
                     <span className={`status-pill ${p.status}`}>
-                      <i className={`symbol ${p.status}`} />
+                      <Glyph status={p.status} />
                       {labels[p.status]}
                     </span>
-                    <h2>{p.stream}</h2>
+                    <h2>{streamName(p.stream)}</h2>
                     <p className="road">{p.road}</p>
                     <div className="site-id">
-                      SITE {p.id}
+                      Site {p.id}
                       <span>
                         {selected.geometry.coordinates[1].toFixed(5)},{" "}
                         {selected.geometry.coordinates[0].toFixed(5)}
@@ -730,12 +861,12 @@ export default function App() {
                     <dl>
                       {[
                         ["Feature type", p.feature],
-                        ["WRIA", `${p.wria} · Lake Washington`],
+                        ["Area", "Lake Washington watershed"],
                         ["Fish use", p.fishUse],
                         ["Fish observed", "Not supplied"],
                         ["Potential species", p.PotentialSpecies || "Unknown"],
-                        ["Access above", p.access],
-                        ["303(d) at this site", p.impairment],
+                        ["Creek above", "Not assessed in this record"],
+                        ["Polluted waters", "Not checked for this site"],
                         ["Piped length", "Not supplied"],
                         ["Owner type", p.owner],
                         ["Survey date", p.survey || "Unknown"],
@@ -746,24 +877,43 @@ export default function App() {
                       ].map(([k, v]) => (
                         <div key={k}>
                           <dt>{k}</dt>
-                          <dd>{String(v)}</dd>
+                          <dd>
+                            {k === "Owner type" &&
+                              (publicOwners.has(String(v)) ||
+                                v === "Private") && (
+                                <i
+                                  className={`owner-swatch ${v === "Private" ? "private" : "public"}`}
+                                  aria-hidden="true"
+                                />
+                              )}
+                            {String(v)}
+                          </dd>
                         </div>
                       ))}
                     </dl>
                     <div className="detail-note">
-                      <Fish size={19} />
+                      <Fish size={19} aria-hidden="true" />
                       <p>
                         A passage record is one piece of the stream. Habitat
                         above this crossing needs a verified network assessment.
                       </p>
                     </div>
-                    <button className="primary" onClick={copy}>
-                      <Copy size={16} />
-                      Copy public works briefing
+                    <button className="cta" onClick={copy}>
+                      <Copy size={17} aria-hidden="true" />
+                      Copy a note to {recipient(p.owner)}
                     </button>
+                    <a
+                      className="outline"
+                      href={`mailto:?subject=${encodeURIComponent(`Fish passage at WDFW site ${p.id}`)}&body=${encodeURIComponent(briefing(selected))}`}
+                    >
+                      <Mail size={17} aria-hidden="true" /> Open it in your email
+                    </a>
                     <details>
-                      <summary>Preview the 3-sentence briefing</summary>
+                      <summary>Preview the note</summary>
                       <p className="briefing">{briefing(selected)}</p>
+                      <p className="briefing-tip">
+                        Send it to the {p.owner === "Private" ? "landowner, or ask WDFW’s fish passage team who to contact" : `${recipient(p.owner)} office that maintains ${p.road && !/^unnamed/i.test(p.road) ? p.road : "this road"}`}. Their address is on their website.
+                      </p>
                     </details>
                     <a
                       className="outline"
@@ -771,10 +921,11 @@ export default function App() {
                       target="_blank"
                       rel="noreferrer"
                     >
-                      Open official record <ArrowUpRight size={16} />
+                      Open official record{" "}
+                      <ArrowUpRight size={17} aria-hidden="true" />
                     </a>
                     <label className="upload">
-                      <Upload size={16} /> Queue a photo report
+                      <Upload size={17} aria-hidden="true" /> Add a photo
                       <input
                         type="file"
                         accept="image/*"
@@ -785,7 +936,7 @@ export default function App() {
                       />
                     </label>
                     <small className="mock-note">
-                      MOCK · {photoCount} queued locally · never submitted
+                      Photos stay on this device and are never sent · {photoCount} queued locally
                     </small>
                     {photoCount > 0 && (
                       <button
@@ -803,7 +954,7 @@ export default function App() {
                 )}
                 {!p && (
                   <button
-                    className="primary"
+                    className="cta"
                     onClick={() => {
                       setTab("ask");
                       ask(
@@ -813,7 +964,8 @@ export default function App() {
                       );
                     }}
                   >
-                    Explore the source context <ArrowRight size={16} />
+                    Explore the source context{" "}
+                    <ArrowRight size={17} aria-hidden="true" />
                   </button>
                 )}
               </section>
@@ -821,12 +973,14 @@ export default function App() {
           </main>
         </div>
       )}
-      {toast && (
-        <div className="toast" role="status">
-          <Check size={16} />
-          {toast}
-        </div>
-      )}
+      <div className="toast-region" aria-live="polite">
+        {toast && (
+          <div className="toast" role="status">
+            <Check size={17} aria-hidden="true" />
+            {toast}
+          </div>
+        )}
+      </div>
       {showSources && (
         <div className="modal-backdrop" onClick={() => setShowSources(false)}>
           <section
@@ -837,25 +991,29 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="drawer-top">
-              <h2>Evidence, with its edges.</h2>
+              <h2>Sources and limitations</h2>
               <button
+                className="icon-button"
                 aria-label="Close sources"
+                autoFocus
                 onClick={() => setShowSources(false)}
               >
-                <X />
+                <X size={20} />
               </button>
             </div>
             <p>
               Official snapshots retrieved{" "}
-              {new Date(data.manifest.retrievedAt).toLocaleDateString()}. Site
-              records are filtered to WRIA 8; overlays use the Eastside bounding
-              box and may extend outside the basin.
+              {new Intl.DateTimeFormat("en-US", { dateStyle: "long" }).format(
+                new Date(data.manifest.retrievedAt),
+              )}
+              . Site records are filtered to the Lake Washington area (WRIA 8);
+              overlays use an Eastside bounding box and may extend outside it.
             </p>
             <p>
               Inventories can be incomplete or outdated. Coho intrinsic
               potential is modeled habitat, not a fish observation. No verified
               upstream-network or site-to-303(d) join is claimed. Photo reports
-              and weather are local demonstrations.
+              and the rain reminder are local demonstrations.
             </p>
             <div className="riparian">
               <b>
@@ -871,7 +1029,7 @@ export default function App() {
               .map((s) => (
                 <a key={s.id} href={s.url} target="_blank" rel="noreferrer">
                   {s.id}
-                  <ArrowUpRight size={14} />
+                  <ArrowUpRight size={15} aria-hidden="true" />
                 </a>
               ))}
             <a
@@ -879,28 +1037,31 @@ export default function App() {
               target="_blank"
               rel="noreferrer"
             >
-              King County coho intrinsic potential ↗
+              King County coho intrinsic potential{" "}
+              <ArrowUpRight size={15} aria-hidden="true" />
             </a>
             <a
               href="https://www5.kingcounty.gov/sdc?Layer=wtrcrs_line"
               target="_blank"
               rel="noreferrer"
             >
-              King County streams ↗
+              King County streams <ArrowUpRight size={15} aria-hidden="true" />
             </a>
             <a
               href="https://www5.kingcounty.gov/sdc?Layer=fp_fishpassagesites_point"
               target="_blank"
               rel="noreferrer"
             >
-              King County fish passage sites ↗
+              King County fish passage sites{" "}
+              <ArrowUpRight size={15} aria-hidden="true" />
             </a>
             <a
               href="https://ecology.wa.gov/water-shorelines/water-quality/water-improvement/assessment-303d-list"
               target="_blank"
               rel="noreferrer"
             >
-              Ecology Water Quality Assessment / 303(d) ↗
+              Ecology water quality assessment / 303(d) list{" "}
+              <ArrowUpRight size={15} aria-hidden="true" />
             </a>
           </section>
         </div>

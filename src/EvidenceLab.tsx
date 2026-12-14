@@ -2,15 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
-  Check,
   ChevronLeft,
   ChevronRight,
   Download,
   FileText,
-  FlaskConical,
   MapPin,
   ShieldCheck,
-  Sparkles,
   Terminal,
   X,
 } from "lucide-react";
@@ -90,7 +87,20 @@ export default function EvidenceLab({
         if (!r.ok) throw Error("Recorded model evaluation is unavailable.");
         return r.json();
       })
-      .then(setData)
+      .then((d: Evaluation) => {
+        // ?view=lab&case=audit-015 opens that recorded test case directly.
+        const wanted = new URLSearchParams(location.search).get("case");
+        const at = wanted ? d.cases.findIndex((c) => c.id === wanted) : -1;
+        if (at >= 0) {
+          setIndex(at);
+          requestAnimationFrame(() =>
+            document
+              .getElementById("claim-workbench")
+              ?.scrollIntoView({ block: "start" }),
+          );
+        }
+        setData(d);
+      })
       .catch((e) => setError(e.message));
   }, []);
   const cases = useMemo(
@@ -107,6 +117,14 @@ export default function EvidenceLab({
     [data, filter],
   );
   const selected = cases[index % Math.max(cases.length, 1)];
+  useEffect(() => {
+    if (!data) return;
+    const q = new URLSearchParams(location.search);
+    if (!live && selected) q.set("case", selected.id);
+    else q.delete("case");
+    const next = `?${q}`;
+    if (next !== location.search) history.replaceState(null, "", next);
+  }, [data, live, selected]);
   const source = live
     ? sites.find((s) => s.properties.id === siteId)?.properties
     : selected?.site;
@@ -178,17 +196,11 @@ export default function EvidenceLab({
     <main className="evidence-lab">
       <section className="lab-intro">
         <div>
-          <div className="eyebrow">
-            <span className="lab-dot" /> THE WRIA 8 EVIDENCE LAB
-          </div>
-          <h1>
-            Can the evidence
-            <br />
-            <em>carry the claim?</em>
-          </h1>
+          <h1>120 claims, checked against the record</h1>
           <p>
-            A small, locally trained model checks what fish-passage records
-            actually say—and where the evidence runs out.
+            We trained a 1.5B model on this basin’s fish passage records to
+            say when a record can’t settle a claim. Here are all 120 test
+            cases, with both models’ raw answers.
           </p>
           <div className="lab-intro-actions">
             <button
@@ -198,37 +210,11 @@ export default function EvidenceLab({
                   ?.scrollIntoView({ behavior: "smooth" })
               }
             >
-              Challenge the specialist <ArrowRight size={16} />
+              Try a case <ArrowRight size={17} aria-hidden="true" />
             </button>
             <button onClick={() => onExplore()}>
               Explore 1,931 crossings <ArrowUpRight size={15} />
             </button>
-          </div>
-        </div>
-        <div className="lab-concept">
-          <div className="concept-label">THE LEAP WE ARE TESTING</div>
-          <div className="concept-fact">
-            <Check size={18} />
-            <span>
-              “This crossing is passable.”
-              <small>A statement about one structure</small>
-            </span>
-          </div>
-          <div className="concept-connector">
-            <span />
-            DOES THAT MEAN…
-            <span />
-          </div>
-          <div className="concept-claim">
-            <span className="question-mark">?</span>
-            <span>
-              “Fish can reach every
-              <br />
-              upstream spawning reach.”<small>That needs more evidence.</small>
-            </span>
-          </div>
-          <div className="concept-footer">
-            <ShieldCheck size={15} /> Teach the model where a fact ends.
           </div>
         </div>
       </section>
@@ -238,7 +224,7 @@ export default function EvidenceLab({
           aria-label="Measured evaluation results"
         >
           <div>
-            <span className="metric-label">BASE MODEL</span>
+            <span className="metric-label">Base model</span>
             <b>
               {Number(
                 ((data.base.correctVerdicts / data.base.total) * 100).toFixed(
@@ -252,7 +238,7 @@ export default function EvidenceLab({
             </p>
           </div>
           <div className="metric-specialist">
-            <span className="metric-label">TRAINED SPECIALIST</span>
+            <span className="metric-label">Trained specialist</span>
             <b>
               {Number(
                 (
@@ -268,7 +254,7 @@ export default function EvidenceLab({
             </p>
           </div>
           <div>
-            <span className="metric-label">THE TEST</span>
+            <span className="metric-label">The test</span>
             <b>
               {data.dataset.testSites}
               <small> unseen sites</small>
@@ -276,10 +262,8 @@ export default function EvidenceLab({
             <p>120 cases · identical context · raw output</p>
           </div>
           <button className="metric-method" onClick={() => setMethod(true)}>
-            <FlaskConical size={22} />
             <span>
-              Inspect the experiment
-              <small>Method, limitations, and every result</small>
+              How we tested it
             </span>
             <ArrowUpRight size={17} />
           </button>
@@ -289,7 +273,6 @@ export default function EvidenceLab({
       <section id="claim-workbench" className="claim-workbench">
         <div className="workbench-heading">
           <div>
-            <span className="eyebrow">READ. DECIDE. REVEAL.</span>
             <h2>Put a claim on the record.</h2>
           </div>
           <div className="workbench-modes">
@@ -310,7 +293,7 @@ export default function EvidenceLab({
         <p className="lab-disclosure">
           {live
             ? "New claims run on the local trained model. Your input is not sent to an external LLM service."
-            : "These are saved, unedited generations from actual local model runs—not live inference. Choose any case, including failures."}
+            : "Saved, unedited answers from real runs of both models. Pick any case, including the four the trained model missed."}
         </p>
         {!live && (
           <div className="case-toolbar">
@@ -368,8 +351,8 @@ export default function EvidenceLab({
               <div className="eyebrow">
                 <FileText size={14} />{" "}
                 {live
-                  ? "YOUR CLAIM"
-                  : `${selected.id.toUpperCase()} · ${selected.kind.replaceAll("-", " ")}`}
+                  ? "Your claim"
+                  : `${selected.id} · ${selected.kind.replaceAll("-", " ")}`}
               </div>
               {live ? (
                 <>
@@ -428,7 +411,7 @@ export default function EvidenceLab({
                     onClick={runLive}
                   >
                     {busy ? "Running the local model…" : "Audit this claim"}
-                    <Sparkles size={15} />
+                    <ArrowRight size={15} aria-hidden="true" />
                   </button>
                   {notice && <p role="alert">{notice}</p>}
                 </>
@@ -467,8 +450,8 @@ export default function EvidenceLab({
             </article>
             <article className="source-card">
               <div className="source-card-head">
-                <span className="eyebrow">THE EVIDENCE THE MODEL RECEIVED</span>
-                <span className="source-stamp">WDFW SNAPSHOT</span>
+                <span className="eyebrow">The evidence the model received</span>
+                <span className="source-stamp">WDFW snapshot</span>
               </div>
               {source && (
                 <>
@@ -484,7 +467,7 @@ export default function EvidenceLab({
                       ["owner", "Owner type"],
                       ["feature", "Feature"],
                       ["access", "Upstream access"],
-                      ["impairment", "303(d) intersection"],
+                      ["impairment", "Polluted waters"],
                     ].map(([field, label]) => (
                       <div
                         key={field}
@@ -528,9 +511,9 @@ export default function EvidenceLab({
                 <b>
                   {guess
                     ? guess === selected.expected.verdict
-                      ? "You followed the evidence."
-                      : "Here is the distinction."
-                    : "The reference assessment"}
+                      ? "You matched the answer key."
+                      : "The answer key says otherwise."
+                    : "The answer key"}
                 </b>
                 <p>
                   <strong>{names[selected.expected.verdict]}.</strong>{" "}
@@ -551,8 +534,8 @@ export default function EvidenceLab({
                     <div className="output-heading">
                       <span>
                         {mode === "base"
-                          ? "BEFORE · BASE QWEN"
-                          : "AFTER · CULVERT CUT LoRA"}
+                          ? "Before · base Qwen"
+                          : "After · Culvert Cut LoRA"}
                       </span>
                       <span
                         className={
@@ -599,14 +582,13 @@ export default function EvidenceLab({
               </button>
             </div>
             <aside className="next-evidence">
-              <span className="eyebrow">TURN THE CHECK INTO A USEFUL QUESTION</span>
               <h3>Ask for the missing evidence.</h3>
               <p>{followup}</p>
               <details><summary>Review public-works draft</summary><p className="draft-text">{publicWorksDraft}</p></details>
               <button onClick={async () => {
                 try { await navigator.clipboard.writeText(publicWorksDraft); setBriefCopied(true); }
                 catch { setBriefCopied(false); }
-              }}>{briefCopied ? "Copied · ready to paste" : "Copy question + official source"} <FileText size={15} /></button>
+              }}>{briefCopied ? "Copied" : "Copy the question and source"} <FileText size={15} /></button>
               <small>You choose the recipient. Nothing is sent from this app.</small>
             </aside>
           </section>
@@ -615,7 +597,7 @@ export default function EvidenceLab({
           <section className="trial-results" aria-live="polite">
             <article className="model-output adapter">
               <div className="output-heading">
-                <span>LIVE LOCAL {liveResult.mode.toUpperCase()}</span>
+                <span>Live local {liveResult.mode}</span>
                 <span>{liveResult.seconds}s</span>
               </div>
               <h3>
@@ -639,31 +621,30 @@ export default function EvidenceLab({
       </section>
       <section className="lab-closing">
         <div>
-          <span className="eyebrow">WHY THIS MATTERS</span>
-          <h2>
-            A crossing is one fact.
-            <br />A connected stream takes more.
-          </h2>
+          <h2>What it can’t tell you</h2>
           <p>
-            Use official records to ask a better question about local
-            restoration. The specialist helps identify the limits of the
-            evidence; it does not certify passage, prescribe engineering work,
-            or predict fish survival.
+            The model reads one inventory record at a time. It can’t say
+            whether fish reach the creek above a crossing, what a fix should
+            look like, or whether a run will recover. Use it to see where a
+            record stops, then ask the owner for the rest.
           </p>
         </div>
         <button onClick={() => onExplore()}>
-          Follow the water <ArrowUpRight size={22} />
+          Explore the basin map <ArrowRight size={20} aria-hidden="true" />
         </button>
       </section>
       <div className="lab-footer">
-        <span>CULVERT CUT · EARTH FORWARD / 2026</span>
-        <a href={`${import.meta.env.BASE_URL}demo.html`}>Watch the 3-minute demo ↗</a>
+        <span>Culvert Cut, built for NextStep Hacks 2026</span>
+        <a href={`${import.meta.env.BASE_URL}demo.html`}>Earlier demo video ↗</a>
         <a
           href="https://github.com/ethaenall/culvert-cut"
           target="_blank"
           rel="noreferrer"
         >
           Code, weights & reproducibility ↗
+        </a>
+        <a href="https://birchenall.dev" target="_blank" rel="noopener">
+          birchenall.dev ↗
         </a>
       </div>
       {method && data && (
@@ -676,7 +657,7 @@ export default function EvidenceLab({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="drawer-top">
-              <h2>Show the work.</h2>
+              <h2>How the experiment works</h2>
               <button
                 aria-label="Close experiment"
                 onClick={() => setMethod(false)}
